@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.08-341
+
+- chore: update minimum Go to 1.26.11 (aac28d9)
+
 ## 2026.11.26-318
 
 - chore: update project dependencies (1f3554a)
