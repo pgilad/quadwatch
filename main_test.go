@@ -547,6 +547,36 @@ func TestFetchOneGitHubReleaseIncludesPrereleasesFromConfig(t *testing.T) {
 	}
 }
 
+func TestFetchOneGitHubReleaseSameMajor(t *testing.T) {
+	binDir := t.TempDir()
+	ghPath := filepath.Join(binDir, "gh")
+	script := `#!/bin/sh
+case "$*" in
+	"release view "*) printf '%s\n' v19.1 ;;
+	"release list "*--exclude-pre-releases) printf '%s\n' v19.1 v18.9 v18.8 ;;
+	*) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(ghPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := Config{
+		Repositories: map[string]RepositoryConfig{"ghcr.io/example/app": {GitHubRelease: "owner/repo"}},
+		Quadlets:     map[string]QuadletConfig{"restricted.container": {SameMajor: true}},
+	}
+	images := []Image{
+		{File: "restricted.container", Repository: "ghcr.io/example/app", Tag: "18.7"},
+		{File: "default.container", Repository: "ghcr.io/example/app", Tag: "18.7"},
+	}
+	updates := fetchUpdates(t.Context(), images, cfg, false, colors{})
+	for i, want := range []string{"18.9", "19.1"} {
+		if update := updates[i]; update.Error != "" || !update.Update || update.NewestTag != want {
+			t.Errorf("update for %s = %#v, want %s", images[i].File, update, want)
+		}
+	}
+}
+
 func TestFetchOneRegistryIncludesPrereleasesFromConfig(t *testing.T) {
 	img := Image{
 		File:       "app.container",

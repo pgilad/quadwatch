@@ -155,6 +155,49 @@ func TestRunUpdatePinVersionFormatChange(t *testing.T) {
 	assertFileContents(t, path, fmt.Sprintf("[Container]\nImage=%s:12.4@%s\n", repository, newDigest))
 }
 
+func TestRunUpdatePinSameMajorPerQuadlet(t *testing.T) {
+	repository, closeRegistry := testRegistry(t)
+	defer closeRegistry()
+	pinnedUnit := func(tag string) string {
+		t.Helper()
+		digest, err := writeRandomIndex(t, repository, tag).Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("[Container]\nImage=%s:%s@%s\n", repository, tag, digest)
+	}
+	original := pinnedUnit("18.7-trixie")
+	sureUpdate := pinnedUnit("18.9-trixie")
+	paperlessUpdate := pinnedUnit("19.1-trixie")
+	writeRandomImage(t, repository, "18.8-trixie")
+	writeRandomImage(t, repository, "18.10-alpine")
+
+	dir := t.TempDir()
+	surePath := filepath.Join(dir, "sure", "sure-db.container")
+	paperlessPath := filepath.Join(dir, "paperless-ngx", "paperless-db.container")
+	for _, path := range []string{surePath, paperlessPath} {
+		if err := os.Mkdir(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configPath := filepath.Join(dir, "quadwatch.yaml")
+	if err := os.WriteFile(configPath, []byte("quadlets:\n  sure-db.container:\n    same_major: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	args := []string{"--pin", "--break-on-error", "--config", configPath, dir}
+	for range 2 {
+		if err := runUpdate(args); err != nil {
+			t.Fatal(err)
+		}
+		assertFileContents(t, surePath, sureUpdate)
+		assertFileContents(t, paperlessPath, paperlessUpdate)
+	}
+}
+
 func TestRunUpdateDoesNotUseFetchDigestConfiguration(t *testing.T) {
 	repository, closeRegistry := testRegistry(t)
 	defer closeRegistry()

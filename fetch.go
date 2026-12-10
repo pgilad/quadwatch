@@ -161,14 +161,14 @@ func (f *updateFetcher) fetchOneGitHubRelease(ctx context.Context, img Image, gi
 }
 
 func (f *updateFetcher) fetchOneGitHubReleaseWithConfig(ctx context.Context, img Image, repoConfig RepositoryConfig) Update {
-	opts := compatibilityOptions{includePrereleases: repoConfig.IncludePrereleases}
+	opts := f.config.compatibilityOptions(img, repoConfig)
 	u, skipped := skipUnsupportedCurrentTag(img, opts, f.options.CheckDigestPinned)
 	if skipped {
 		return u
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	tags, err := f.githubReleaseTags(ctx, repoConfig.GitHubRelease, repoConfig.IncludePrereleases)
+	tags, err := f.githubReleaseTags(ctx, repoConfig.GitHubRelease, opts)
 	if err != nil {
 		u.Error = err.Error()
 		return u
@@ -221,8 +221,15 @@ func normalizeGitHubReleaseTagPrefixes(current string, tags []string, includePre
 	return normalized
 }
 
-func (f *updateFetcher) githubReleaseTags(ctx context.Context, githubRepo string, includePrereleases bool) ([]string, error) {
-	cacheKey := fmt.Sprintf("%t\x00%s", includePrereleases, githubRepo)
+func (f *updateFetcher) githubReleaseTags(ctx context.Context, githubRepo string, opts compatibilityOptions) ([]string, error) {
+	args := []string{"release", "view", "-R", githubRepo, "--json", "tagName", "-q", ".tagName"}
+	if opts.sameMajor || opts.includePrereleases {
+		args = []string{"release", "list", "-R", githubRepo, "--exclude-drafts", "--limit", "100", "--json", "tagName", "-q", ".[].tagName"}
+		if !opts.includePrereleases {
+			args = append(args, "--exclude-pre-releases")
+		}
+	}
+	cacheKey := strings.Join(args, "\x00")
 
 	f.githubReleaseMu.Lock()
 	defer f.githubReleaseMu.Unlock()
@@ -231,35 +238,11 @@ func (f *updateFetcher) githubReleaseTags(ctx context.Context, githubRepo string
 		return cached.tags, cached.err
 	}
 
-	tags, err := fetchGitHubReleaseTags(ctx, githubRepo, includePrereleases)
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	tags, err := runGitHubReleaseTagCommand(cmd, fmt.Sprintf("gh release %s -R %s", args[1], githubRepo))
 	result := githubReleaseResult{tags: tags, err: err}
 	f.githubReleaseCache[cacheKey] = result
 	return result.tags, result.err
-}
-
-func fetchGitHubReleaseTags(ctx context.Context, githubRepo string, includePrereleases bool) ([]string, error) {
-	if includePrereleases {
-		return fetchGitHubReleaseList(ctx, githubRepo)
-	}
-	return fetchLatestGitHubRelease(ctx, githubRepo)
-}
-
-func fetchLatestGitHubRelease(ctx context.Context, githubRepo string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "gh", "release", "view", "-R", githubRepo, "--json", "tagName", "-q", ".tagName")
-	tags, err := runGitHubReleaseTagCommand(cmd, fmt.Sprintf("gh release view -R %s", githubRepo))
-	if err != nil {
-		return nil, err
-	}
-	return tags, nil
-}
-
-func fetchGitHubReleaseList(ctx context.Context, githubRepo string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "gh", "release", "list", "-R", githubRepo, "--exclude-drafts", "--limit", "100", "--json", "tagName", "-q", ".[].tagName")
-	tags, err := runGitHubReleaseTagCommand(cmd, fmt.Sprintf("gh release list -R %s", githubRepo))
-	if err != nil {
-		return nil, err
-	}
-	return tags, nil
 }
 
 func runGitHubReleaseTagCommand(cmd *exec.Cmd, description string) ([]string, error) {
@@ -305,7 +288,7 @@ func (f *updateFetcher) fetchOneRegistry(ctx context.Context, img Image) Update 
 }
 
 func (f *updateFetcher) fetchOneRegistryWithConfig(ctx context.Context, img Image, repoConfig RepositoryConfig) Update {
-	opts := compatibilityOptions{includePrereleases: repoConfig.IncludePrereleases}
+	opts := f.config.compatibilityOptions(img, repoConfig)
 	u, skipped := skipUnsupportedCurrentTag(img, opts, f.options.CheckDigestPinned)
 	if skipped {
 		return u

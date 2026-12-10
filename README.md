@@ -115,7 +115,7 @@ Common options:
 - `--break-on-error` for `fetch`, `update`, and `pin` fails on image lookup errors. For `update` and `pin`, it also fails on unsafe image sources before any file changes.
 - `--check-digest-pinned` for `fetch`: check tagged digest-pinned images for newer compatible tags
 - `--config PATH` for `fetch`: load a YAML config file. If omitted, lookup uses `./quadwatch.yaml`, then `$XDG_CONFIG_HOME/quadwatch/config.yaml` (typically `~/.config/quadwatch/config.yaml`).
-- `--config PATH` for `update`: use the same repository lookup configuration as `fetch`.
+- `--config PATH` for `update`: use the same configuration as `fetch`.
 - `--dry-run` for `update` and `pin`: show planned edits without writing files.
 - `--pin` for `update`: update the tag and top-level digest together.
 - `--progress` for `fetch`: show remote lookup progress on stderr
@@ -215,7 +215,15 @@ repositories:
   ghcr.io/we-promise/sure:
     github_release: we-promise/sure
     include_prereleases: true
+
+quadlets:
+  sure-db.container:
+    same_major: true
 ```
+
+`same_major: true` limits `fetch` and `update` to newer compatible tags in the current tag's major version. Use the exact Quadlet filename with its extension as the key. The rule applies to each file with that name in the scan, including files in subdirectories. If a container uses an image from a local `.image` unit, use the `.image` filename.
+
+If Sure and Paperless both start with PostgreSQL 18, `quadwatch update --pin` can update Sure to a newer 18.x tag. Paperless can also update to a compatible 19.x tag. The command pins the selected tag in each file to its digest.
 
 The `fetch.check_digest_pinned` and `fetch.resolve_digests` settings have the same effect as the related CLI flags. A CLI flag also enables its option when the config value is omitted or false.
 
@@ -227,7 +235,7 @@ The `fetch.check_digest_pinned` and `fetch.resolve_digests` settings do not enab
 
 `update` skips an existing digest-pinned image unless pinning is enabled with `--pin` or `always_pin: true`. When pinning is enabled, it changes the tag and digest together, but only when it finds a newer tag. `pin` skips images that already have a digest. For an untagged image, `pin` adds the explicit `latest` tag before the digest. Failed lookups produce a warning on stderr. The command skips those images, applies successful changes, and exits successfully. With `--break-on-error`, any failed lookup causes an error and prevents all file changes. Configuration, scan, and file write errors still cause the command to fail in either mode.
 
-Config keys must use quadwatch's normalized repository name, not necessarily the image text as it appears in the Quadlet file. Quadwatch applies Docker-style defaults while scanning: Docker Hub images are normalized to `index.docker.io`, official Docker Hub images include the `library/` namespace, and tags are not part of the config key.
+Keys in `repositories` and `github_releases` use Quadwatch's normalized repository names. Quadwatch normalizes Docker Hub images to `index.docker.io` and adds the `library/` namespace for official images. Use the repository name without the tag.
 
 Examples:
 
@@ -242,7 +250,7 @@ You can run `quadwatch images --format table PATH` to see the exact repository n
 
 `github_releases` is a shorthand for stable GitHub release lookups. For per-repository options, use `repositories`. Set `include_prereleases: true` to opt a specific normalized repository into prerelease-aware matching for tags such as `v0.7.2-alpha.10` and `v0.7.2-rc.1`. This option applies to both registry tag listing and GitHub release lookups; omit `github_release` to keep using registry tags.
 
-Configured stable GitHub release entries run `gh release view -R <repo> --json tagName -q .tagName`. Repositories with `include_prereleases: true` and `github_release` configured run `gh release list -R <repo> --exclude-drafts --limit 100 --json tagName -q '.[].tagName'`, then compare those release tags using prerelease-aware compatibility rules. The `gh` CLI must be installed and authenticated if the GitHub request requires it.
+Configured stable GitHub release entries run `gh release view -R <repo> --json tagName -q .tagName` by default. With `same_major: true` or `include_prereleases: true`, Quadwatch uses `gh release list` to check up to 100 releases. It excludes drafts and includes prereleases only when `include_prereleases` is true. The `gh` CLI must be installed and authenticated if the GitHub request requires it.
 
 `update` checks that the selected tag from GitHub Releases is valid and has a manifest in the image registry before it changes a Quadlet file.
 

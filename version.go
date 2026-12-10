@@ -17,6 +17,7 @@ var (
 
 type compatibilityOptions struct {
 	includePrereleases bool
+	sameMajor          bool
 }
 
 type parsedVersionTag struct {
@@ -85,29 +86,16 @@ func newestCompatible(current string, tags []string) (string, error) {
 }
 
 func newestCompatibleWithOptions(current string, tags []string, opts compatibilityOptions) (string, error) {
+	parse := parseVersionTag
 	if opts.includePrereleases {
-		return newestCompatiblePrerelease(current, tags)
+		parse = parsePrereleaseVersionTag
 	}
-	return newestCompatibleDefault(current, tags)
-}
-
-func newestCompatibleDefault(current string, tags []string) (string, error) {
-	currentTag, err := parseVersionTag(current)
+	currentTag, err := parse(current)
 	if err != nil {
 		return "", err
 	}
-	return newestParsedCompatible(currentTag, tags, parseVersionTag, false)
-}
 
-func newestCompatiblePrerelease(current string, tags []string) (string, error) {
-	currentTag, err := parsePrereleaseVersionTag(current)
-	if err != nil {
-		return "", err
-	}
-	return newestParsedCompatible(currentTag, tags, parsePrereleaseVersionTag, true)
-}
-
-func newestParsedCompatible(currentTag parsedVersionTag, tags []string, parse func(string) (parsedVersionTag, error), allowPrereleaseSuffixChanges bool) (string, error) {
+	currentMajor := currentTag.version.Segments()[0]
 	candidates := make([]parsedVersionTag, 0, len(tags))
 	maxSegmentsByMajor := make(map[int]int)
 	for _, tag := range tags {
@@ -115,11 +103,14 @@ func newestParsedCompatible(currentTag parsedVersionTag, tags []string, parse fu
 		if err != nil || candidate.prefix != currentTag.prefix {
 			continue
 		}
-		if !allowPrereleaseSuffixChanges && !compatibleSuffix(currentTag, candidate) {
+		if !opts.includePrereleases && !compatibleSuffix(currentTag, candidate) {
+			continue
+		}
+		major := candidate.version.Segments()[0]
+		if opts.sameMajor && major != currentMajor {
 			continue
 		}
 		candidates = append(candidates, candidate)
-		major := candidate.version.Segments()[0]
 		maxSegmentsByMajor[major] = max(maxSegmentsByMajor[major], candidate.segments)
 	}
 
@@ -131,7 +122,7 @@ func newestParsedCompatible(currentTag parsedVersionTag, tags []string, parse fu
 			// tags in that major mean the shorter tags are still floating aliases.
 			major := candidate.version.Segments()[0]
 			if currentTag.segments != 3 || candidate.segments != 2 ||
-				major <= currentTag.version.Segments()[0] || maxSegmentsByMajor[major] != candidate.segments {
+				major <= currentMajor || maxSegmentsByMajor[major] != candidate.segments {
 				continue
 			}
 		}

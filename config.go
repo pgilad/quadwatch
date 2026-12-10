@@ -14,6 +14,7 @@ const cwdConfigPath = "quadwatch.yaml"
 type Config struct {
 	GitHubReleases map[string]string           `yaml:"github_releases"`
 	Repositories   map[string]RepositoryConfig `yaml:"repositories"`
+	Quadlets       map[string]QuadletConfig    `yaml:"quadlets"`
 	Fetch          FetchConfig                 `yaml:"fetch"`
 	AlwaysPin      bool                        `yaml:"always_pin"`
 }
@@ -27,6 +28,10 @@ type FetchConfig struct {
 type RepositoryConfig struct {
 	GitHubRelease      string `yaml:"github_release"`
 	IncludePrereleases bool   `yaml:"include_prereleases"`
+}
+
+type QuadletConfig struct {
+	SameMajor bool `yaml:"same_major"`
 }
 
 func loadConfig(path string) (Config, error) {
@@ -79,6 +84,11 @@ func loadConfig(path string) (Config, error) {
 			return cfg, fmt.Errorf("config %s has an empty repositories.github_release entry", path)
 		}
 	}
+	for name := range cfg.Quadlets {
+		if name != filepath.Base(name) || !isQuadletFile(name) {
+			return cfg, fmt.Errorf("config %s: quadlets key %q must be a Quadlet filename with its extension", path, name)
+		}
+	}
 	return cfg, nil
 }
 
@@ -88,6 +98,13 @@ func (cfg Config) repositoryConfig(repository string) RepositoryConfig {
 		repoConfig.GitHubRelease = cfg.GitHubReleases[repository]
 	}
 	return repoConfig
+}
+
+func (cfg Config) compatibilityOptions(img Image, repoConfig RepositoryConfig) compatibilityOptions {
+	return compatibilityOptions{
+		includePrereleases: repoConfig.IncludePrereleases,
+		sameMajor:          cfg.Quadlets[filepath.Base(img.File)].SameMajor,
+	}
 }
 
 func defaultConfigPaths() ([]string, error) {
