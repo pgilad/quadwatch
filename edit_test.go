@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,4 +254,67 @@ func TestApplyEditsRejectsFileChangedAfterScan(t *testing.T) {
 	if string(got) != "[Container]\nImage=example/app:1.2.1\n" {
 		t.Fatalf("applyEdits() changed modified file to %q", got)
 	}
+}
+
+func TestReplaceStagedFilesRejectsEditDuringStaging(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	original := "[Container]\nImage=example.com/app:1.2.0\n"
+	paths := []string{filepath.Join(dir, "first.container"), filepath.Join(dir, "second.container")}
+	for _, path := range paths {
+		if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan, err := scanImageFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending []pendingWrite
+	for _, path := range paths {
+		temp := path + ".staged"
+		if err := os.WriteFile(temp, []byte(strings.Replace(original, "1.2.0", "1.3.0", 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pending = append(pending, pendingWrite{file: path, tempPath: temp})
+	}
+	concurrent := original + "# local edit\n"
+	if err := os.WriteFile(paths[1], []byte(concurrent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err = replaceStagedFiles(pending, scan.Files)
+	if err == nil || !strings.Contains(err.Error(), "changed after it was scanned") {
+		t.Fatalf("replaceStagedFiles() error = %v", err)
+	}
+	assertFileContents(t, paths[0], original)
+	assertFileContents(t, paths[1], concurrent)
+}
+
+func TestApplyEditsRefusesDirectoryLockedByAnotherWriter(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "app.container")
+	original := "[Container]\nImage=example.com/app:1.2.0\n"
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scan, err := scanImageFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockEditDirectories([]string{filepath.Join(dir, "other.container")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	edit := imageEdit(scan.Images[0], "example.com/app:1.3.0")
+	err = applyEdits(scan, []Edit{edit}, false, editActionUpdate, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "another process is editing Quadlets") {
+		t.Fatalf("applyEdits() error = %v", err)
+	}
+	assertFileContents(t, path, original)
 }

@@ -3,10 +3,8 @@ name: release
 on:
   workflow_dispatch:
   schedule:
-    # GitHub cron is UTC. Trigger for both Israeli offsets, then keep the one
-    # corresponding to 08:00 in Asia/Jerusalem in the preflight job.
-    - cron: '0 5 * * *'
-    - cron: '0 6 * * *'
+    - cron: '0 8 * * *'
+      timezone: Asia/Jerusalem
 
 permissions:
   contents: read
@@ -24,34 +22,17 @@ jobs:
       should_release: ${{ steps.candidate.outputs.should_release }}
       resume_tag: ${{ steps.candidate.outputs.resume_tag }}
     steps:
-      - name: Select the 08:00 Israel-time schedule
-        id: schedule
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_SCHEDULE: ${{ github.event.schedule }}
-        run: |
-          should_run=true
-          if [[ "${EVENT_NAME}" == "schedule" ]]; then
-            israel_offset="$(TZ=Asia/Jerusalem date +%z)"
-            case "${israel_offset}:${EVENT_SCHEDULE}" in
-              '+0300:0 5 * * *'|'+0200:0 6 * * *') ;;
-              *) should_run=false ;;
-            esac
-          fi
-          printf 'should_run=%s\n' "${should_run}" >> "${GITHUB_OUTPUT}"
       - name: Ensure manual releases are dispatched from main
         if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
         run: |
           echo "error: releases can only be dispatched from refs/heads/main" >&2
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.schedule.outputs.should_run == 'true'
         with:
           ref: main
           fetch-depth: 0
       - name: Resolve release candidate
         id: candidate
-        if: steps.schedule.outputs.should_run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -78,7 +59,7 @@ jobs:
             printf 'resume_tag=%s\n' "${resume_tag}"
           } >> "${GITHUB_OUTPUT}"
       - name: Skip when main has no unreleased commits
-        if: steps.schedule.outputs.should_run == 'true' && steps.candidate.outputs.should_release != 'true'
+        if: steps.candidate.outputs.should_release != 'true'
         run: echo "No unreleased commits on main since ${{ steps.candidate.outputs.latest_tag }}."
 
   lint:
@@ -100,7 +81,7 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.15.0
+          version: v2.16.0
       - name: Check shell scripts
         run: shellcheck scripts/*.sh
       - name: Check workflows

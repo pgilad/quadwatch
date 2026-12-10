@@ -72,7 +72,7 @@ Commands:
 Options:
   --all          Show all images, including those without updates
   --break-on-error
-                 Fail on image lookup errors; update and pin change no files
+                 Fail on image lookup errors or unsafe image sources for writes
   --check-digest-pinned
                  Check digest-pinned images for newer tags
   --color MODE   Colorize human-readable output: auto, always, never (default auto)

@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -13,12 +16,13 @@ import (
 
 type scannedFile struct {
 	Contents []byte
-	Mode     fs.FileMode
+	Info     fs.FileInfo
 }
 
 type imageScan struct {
 	Images []Image
 	Files  map[string]scannedFile
+	Skips  []string
 }
 
 var (
@@ -33,35 +37,186 @@ var (
 
 func scanImages(root string) ([]Image, error) {
 	scan, err := scanImageFiles(root)
-	return scan.Images, err
+	if err != nil {
+		return nil, err
+	}
+	return scan.Images, reportScanSkips(scan.Skips, false)
+}
+
+func reportScanSkips(skips []string, fail bool) error {
+	if fail && len(skips) != 0 {
+		return fmt.Errorf("cannot edit all images\n%s", strings.Join(skips, "\n"))
+	}
+	for _, skip := range skips {
+		if _, err := fmt.Fprintf(os.Stderr, "warning: %s. Skipping this source.\n", skip); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func scanImageFiles(root string) (imageScan, error) {
 	scan := imageScan{Files: map[string]scannedFile{}}
+	var units []string
+	dropInDirs := make(map[string][]string)
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || !isQuadletFile(path) {
+		if isDropInDirectory(d) {
+			dropInDirs[d.Name()] = append(dropInDirs[d.Name()], path)
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
+		}
+		if d.IsDir() || !isQuadletFile(d.Name()) {
+			return nil
+		}
+		units = append(units, path)
+		if path == root {
+			// A single-file scan still needs the neighboring drop-in directories.
+			dir := filepath.Dir(path)
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return fmt.Errorf("read drop-in directory entries in %s: %w", dir, err)
+			}
+			for _, entry := range entries {
+				if isDropInDirectory(entry) {
+					dropInDirs[entry.Name()] = append(dropInDirs[entry.Name()], filepath.Join(dir, entry.Name()))
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return scan, err
+	}
+
+	overrides := make(map[string]string)
+	for _, path := range units {
+		dropIn, err := findImageDropIn(filepath.Base(path), dropInDirs, overrides)
+		if err != nil {
+			return scan, err
+		}
+		if dropIn != "" {
+			scan.Skips = append(scan.Skips, fmt.Sprintf("%s has an Image= override in %s", path, dropIn))
+			continue
+		}
+
+		info, err := os.Lstat(path)
+		if err != nil {
+			return scan, fmt.Errorf("stat quadlet %s: %w", path, err)
+		}
+		if !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
+			scan.Skips = append(scan.Skips, fmt.Sprintf("%s is not a regular Quadlet file", path))
+			continue
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return fmt.Errorf("read quadlet %s: %w", path, err)
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			return fmt.Errorf("stat quadlet %s: %w", path, err)
+			return scan, fmt.Errorf("read quadlet %s: %w", path, err)
 		}
 		found, err := parseQuadletData(path, data)
 		if err != nil {
-			return fmt.Errorf("parse quadlet %s: %w", path, err)
+			return scan, fmt.Errorf("parse quadlet %s: %w", path, err)
 		}
 		scan.Images = append(scan.Images, found...)
-		scan.Files[path] = scannedFile{Contents: data, Mode: info.Mode()}
-		return nil
-	})
-	return scan, err
+		scan.Files[path] = scannedFile{Contents: data, Info: info}
+	}
+	return scan, nil
+}
+
+func isDropInDirectory(entry fs.DirEntry) bool {
+	if !entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 {
+		return false
+	}
+	base, found := strings.CutSuffix(entry.Name(), ".d")
+	return found && (isQuadletFile(base) || isQuadletFile("."+base))
+}
+
+func findImageDropIn(unit string, dirs map[string][]string, overrides map[string]string) (string, error) {
+	names := quadletDropInNames(unit)
+	ext := filepath.Ext(unit)
+	stem := strings.TrimSuffix(unit, ext)
+	if strings.HasSuffix(stem, "@") {
+		// A drop-in can create an instance without a separate Quadlet file.
+		for _, name := range slices.Sorted(maps.Keys(dirs)) {
+			if name != unit+".d" && strings.HasPrefix(name, stem) && strings.HasSuffix(name, ext+".d") {
+				names = append(names, name)
+			}
+		}
+	}
+	for _, name := range names {
+		for _, dir := range dirs[name] {
+			override, checked := overrides[dir]
+			if !checked {
+				var err error
+				override, err = readImageDropIn(dir)
+				if err != nil {
+					return "", err
+				}
+				overrides[dir] = override
+			}
+			if override != "" {
+				return override, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func quadletDropInNames(unit string) []string {
+	ext := filepath.Ext(unit)
+	names := []string{unit + ".d"}
+	stem, instance, template := strings.Cut(strings.TrimSuffix(unit, ext), "@")
+	if instance != "" {
+		names = append(names, stem+"@"+ext+".d")
+	}
+	for end := strings.LastIndexByte(stem, '-'); end >= 0; end = strings.LastIndexByte(stem[:end], '-') {
+		prefix := stem[:end+1]
+		names = append(names, prefix+ext+".d")
+		if template {
+			names = append(names, prefix+"@"+ext+".d")
+		}
+	}
+	return append(names, strings.TrimPrefix(ext, ".")+".d")
+}
+
+func readImageDropIn(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read drop-in directory %s: %w", dir, err)
+	}
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".conf" || entry.IsDir() {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", fmt.Errorf("stat drop-in %s: %w", path, err)
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read drop-in %s: %w", path, err)
+		}
+		values, err := findImageValues(data)
+		if err != nil {
+			return "", fmt.Errorf("parse drop-in %s: %w", path, err)
+		}
+		for _, section := range quadletImageSections {
+			if _, found := values[section]; found {
+				return path, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func isQuadletFile(path string) bool {

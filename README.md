@@ -3,7 +3,7 @@
 <p align="center"><strong>Find container image updates in Quadlet files.</strong></p>
 
 <p align="center">
-  <a href="https://go.dev/"><img src="https://img.shields.io/badge/go-1.26.11%2B-00ADD8.svg" alt="Go 1.26.11+" /></a>
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/go-1.26.12%2B-00ADD8.svg" alt="Go 1.26.12+" /></a>
   <img src="https://img.shields.io/badge/quadlet-container%20images-blue.svg" alt="Quadlet container images" />
   <img src="https://img.shields.io/badge/output-json%20%7C%20csv%20%7C%20table-555.svg" alt="JSON, CSV, and table output" />
 </p>
@@ -91,7 +91,7 @@ Pin each unpinned image at its current tag:
 
 Add `--dry-run` to either write command to show all planned edits without changing files.
 
-By default, `fetch`, `update`, and `pin` report failed image lookups and continue with successful results. `update` and `pin` leave failed images unchanged. Add `--break-on-error` to return an error if any lookup fails; `update` and `pin` then change no files. Lookups finish before file changes start.
+By default, `fetch`, `update`, and `pin` report failed image lookups and continue with successful results. Use `--break-on-error` to fail if a lookup fails. For `update` and `pin`, this option also fails on unsafe image sources. The commands finish these checks before they change any files.
 
 ## Commands
 
@@ -112,7 +112,7 @@ Common options:
 - `--format json|csv|table`
 - `--color auto|always|never`: colorize human-readable table/progress output (default `auto`)
 - `--all` for `fetch`: show all images, including those without updates
-- `--break-on-error` for `fetch`, `update`, and `pin`: return an error if any image lookup fails. For `update` and `pin`, change no files.
+- `--break-on-error` for `fetch`, `update`, and `pin` fails on image lookup errors. For `update` and `pin`, it also fails on unsafe image sources before any file changes.
 - `--check-digest-pinned` for `fetch`: check tagged digest-pinned images for newer compatible tags
 - `--config PATH` for `fetch`: load a YAML config file. If omitted, lookup uses `./quadwatch.yaml`, then `$XDG_CONFIG_HOME/quadwatch/config.yaml` (typically `~/.config/quadwatch/config.yaml`).
 - `--config PATH` for `update`: use the same repository lookup configuration as `fetch`.
@@ -135,14 +135,18 @@ The scanner extracts image references from:
 - `[Image] Image=`
 - `[Volume] Image=`
 
-`update` and `pin` change only the image value. They preserve comments, blank lines, section and key case, spaces around `=`, supported transport prefixes, short Docker Hub names, the final newline, file permissions, and all unrelated file content. Before writing, Quadwatch verifies that each file still has the contents that it scanned. It writes a temporary file in the source directory and renames it over the source file.
+`update` and `pin` require a registry in the image name, for example `docker.io/library/postgres:16`. They warn and skip short names and `docker-daemon:` images. Podman can resolve a short name to a different registry from the Docker Hub default that Quadwatch uses for read commands.
+
+Quadwatch warns and skips a unit if a matching `.conf` drop-in in the scan tree assigns `Image=`. It checks unit, template, instance, dash-prefix, and type drop-ins. For a single-file scan, it checks the directories next to the file. Include all related Quadlet source directories under the scan path when they contain overrides.
+
+`update` and `pin` change only the image value. They preserve comments, spacing, supported transport prefixes, the final newline, and file permissions. Quadwatch locks each affected directory against other Quadwatch writers. It checks the batch before it replaces any files and rechecks each file just before it renames a temporary file over it.
 
 The parser intentionally mirrors the subset used by Renovate's Quadlet manager:
 
 - Skips local/non-registry transports like `dir:`, `oci:`, `docker-archive:`, `oci-archive:`, `containers-storage:`, and `sif:`.
 - Skips local `.image` and `.build` unit references in `[Container]` and `[Volume]`. It scans the registry reference in the referenced `.image` file when that file is under `PATH`.
 - Strips `docker://` and `docker-daemon:` prefixes.
-- Applies Docker-style defaults: `docker.io` registry and `latest` tag when omitted.
+- Applies Docker-style defaults for lookups. `images` and `fetch` default to `docker.io` when a registry is missing. All commands default to the `latest` tag when a tag is missing.
 - Detects digest-pinned references such as `repo:tag@sha256:...`; `fetch` skips them with `skip_reason=digest-pinned image` by default because the digest, not the tag, controls what runs. Use `--check-digest-pinned` to include tagged pinned images in the compatible-tag search.
 
 ## Tag compatibility

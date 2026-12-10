@@ -420,6 +420,61 @@ func TestScanImagesRecursesAndIgnoresUnsupportedFiles(t *testing.T) {
 	}
 }
 
+func TestScanImageFilesDetectsDropInOverrides(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name     string
+		unit     string
+		dropIn   string
+		contents string
+		fileOnly bool
+		wantSkip bool
+	}{
+		{"unit", "app.container", "app.container.d", "[Container]\nImage=quay.io/example/app:2.0\n", true, true},
+		{"type", "nested/app.container", "container.d", "[Container]\nImage=quay.io/example/app:2.0\n", false, true},
+		{"prefix", "web-app.container", "web-.container.d", "[Container]\nImage=\n", false, true},
+		{"template", "web-app@blue.container", "web-app@.container.d", "[Container]\nImage=app.image\n", false, true},
+		{"implicit instance", "web-app@.container", "web-app@blue.container.d", "[Container]\nImage=app.image\n", false, true},
+		{"template prefix", "web-app@blue.container", "web-@.container.d", "[Container]\nImage=app.image\n", false, true},
+		{"unrelated directive", "app.container", "app.container.d", "[Container]\nEnvironment=Image=quay.io/example/app:2.0\n", false, false},
+		{"unrelated unit", "app.container", "other.container.d", "[Container]\nImage=quay.io/example/app:2.0\n", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			path := filepath.Join(root, tt.unit)
+			dropIn := filepath.Join(root, tt.dropIn, "10-image.conf")
+			for file, contents := range map[string]string{
+				path:   "[Container]\nImage=quay.io/example/app:1.0\n",
+				dropIn: tt.contents,
+			} {
+				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(contents), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.fileOnly {
+				root = path
+			}
+			scan, err := scanImageFiles(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantSkip {
+				if len(scan.Images) != 0 || len(scan.Skips) != 1 || !strings.Contains(scan.Skips[0], dropIn) {
+					t.Fatalf("expected an override warning for %s, got images %#v and warnings %v", dropIn, scan.Images, scan.Skips)
+				}
+			} else if len(scan.Images) != 1 || len(scan.Skips) != 0 {
+				t.Fatalf("expected the base image, got images %#v and warnings %v", scan.Images, scan.Skips)
+			}
+		})
+	}
+}
+
 func TestFetchOneGitHubReleaseUsesLatestReleaseTagCompatibility(t *testing.T) {
 	tests := []struct {
 		name       string

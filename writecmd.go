@@ -20,7 +20,7 @@ func runUpdate(args []string) error {
 	configPath := fs.String("config", "", "YAML config file")
 	dryRun := fs.Bool("dry-run", false, "show planned file changes without writing them")
 	pin := fs.Bool("pin", false, "pin updated images to their top-level digest")
-	breakOnError := fs.Bool("break-on-error", false, "fail on image lookup errors before writing any files")
+	breakOnError := fs.Bool("break-on-error", false, "fail on unsafe image sources or lookup errors before writing any files")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -39,7 +39,7 @@ func runUpdate(args []string) error {
 	cfg.Fetch.ResolveDigests = pinEnabled
 	cfg.Fetch.verifyGitHubTags = true
 
-	scan, err := scanImageFiles(path)
+	scan, err := scanImagesForWriting(path, pinEnabled, *breakOnError)
 	if err != nil {
 		return err
 	}
@@ -62,7 +62,7 @@ func runUpdate(args []string) error {
 func runPin(args []string) error {
 	fs := flag.NewFlagSet("pin", flag.ExitOnError)
 	dryRun := fs.Bool("dry-run", false, "show planned file changes without writing them")
-	breakOnError := fs.Bool("break-on-error", false, "fail on image lookup errors before writing any files")
+	breakOnError := fs.Bool("break-on-error", false, "fail on unsafe image sources or lookup errors before writing any files")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -70,7 +70,7 @@ func runPin(args []string) error {
 	if err != nil {
 		return err
 	}
-	scan, err := scanImageFiles(path)
+	scan, err := scanImagesForWriting(path, false, *breakOnError)
 	if err != nil {
 		return err
 	}
@@ -88,6 +88,31 @@ func runPin(args []string) error {
 		return err
 	}
 	return applyEdits(scan, edits, *dryRun, editActionPin, os.Stdout)
+}
+
+func scanImagesForWriting(path string, checkDigestPinned, breakOnError bool) (imageScan, error) {
+	scan, err := scanImageFiles(path)
+	if err != nil {
+		return scan, err
+	}
+
+	images := scan.Images[:0]
+	for _, img := range scan.Images {
+		if img.Digest != "" && !checkDigestPinned {
+			continue
+		}
+		first, _, hasPath := strings.Cut(img.Image, "/")
+		switch {
+		case strings.HasPrefix(img.Source.Original, "docker-daemon:"):
+			scan.Skips = append(scan.Skips, fmt.Sprintf("%s uses the local image %s", img.File, img.Source.Original))
+		case !hasPath || (first != "localhost" && !strings.ContainsAny(first, ".:")):
+			scan.Skips = append(scan.Skips, fmt.Sprintf("%s uses short image name %q. Specify its registry", img.File, img.Image))
+		default:
+			images = append(images, img)
+		}
+	}
+	scan.Images = images
+	return scan, reportScanSkips(scan.Skips, breakOnError)
 }
 
 func buildUpdateEdits(images []Image, updates []Update, pin bool) ([]Edit, error) {

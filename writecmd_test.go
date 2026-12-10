@@ -301,6 +301,79 @@ func TestRunPinLookupFailureChangesNoFiles(t *testing.T) {
 	assertFileContents(t, path, original)
 }
 
+func TestWriteCommandsRejectUnsafeImageSources(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	for _, command := range []struct {
+		name string
+		run  func([]string) error
+		args []string
+	}{
+		{name: "update", run: runUpdate},
+		{name: "update and pin", run: runUpdate, args: []string{"--pin"}},
+		{name: "pin", run: runPin},
+	} {
+		t.Run(command.name, func(t *testing.T) {
+			repo, closeRegistry := testRegistry(t)
+			defer closeRegistry()
+			current := writeRandomImage(t, repo, "1.2.0")
+			newer := writeRandomImage(t, repo, "1.3.0")
+
+			dir := t.TempDir()
+			shortUnit := filepath.Join(dir, "short.container")
+			overriddenUnit := filepath.Join(dir, "override.container")
+			safeUnit := filepath.Join(dir, "safe.container")
+			dropIn := filepath.Join(dir, "override.container.d", "10-image.conf")
+			if err := os.Mkdir(filepath.Dir(dropIn), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			shortImage := "[Container]\nImage=docker://example/short:1.2.0\n"
+			qualifiedImage := fmt.Sprintf("[Container]\nImage=%s:1.2.0\n", repo)
+			override := fmt.Sprintf("[Container]\nImage=%s:1.3.0\n", repo)
+			for path, data := range map[string]string{shortUnit: shortImage, overriddenUnit: qualifiedImage, safeUnit: qualifiedImage, dropIn: override} {
+				if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			args := append([]string{"--break-on-error"}, command.args...)
+			err := command.run(append(args, dir))
+			if err == nil || !strings.Contains(err.Error(), "short image name") || !strings.Contains(err.Error(), "Image= override") {
+				t.Fatalf("strict write command error = %v", err)
+			}
+			assertFileContents(t, safeUnit, qualifiedImage)
+
+			stderr := captureStderr(t, func() {
+				if err := command.run(append(command.args, dir)); err != nil {
+					t.Fatal(err)
+				}
+			})
+			for _, path := range []string{shortUnit, overriddenUnit, dropIn} {
+				if !strings.Contains(stderr, path) {
+					t.Fatalf("missing warning for %s in %q", path, stderr)
+				}
+			}
+			assertFileContents(t, shortUnit, shortImage)
+			assertFileContents(t, overriddenUnit, qualifiedImage)
+			assertFileContents(t, dropIn, override)
+			reference := repo + ":1.3.0"
+			if command.name != "update" {
+				selected := newer
+				if command.name == "pin" {
+					reference = repo + ":1.2.0"
+					selected = current
+				}
+				digest, err := selected.Digest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				reference += "@" + digest.String()
+			}
+			assertFileContents(t, safeUnit, "[Container]\nImage="+reference+"\n")
+		})
+	}
+}
+
 func testRegistry(t *testing.T) (string, func()) {
 	t.Helper()
 	server := httptest.NewServer(registry.New())

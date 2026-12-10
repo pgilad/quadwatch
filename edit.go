@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 type Edit struct {
@@ -76,28 +79,22 @@ func applyEdits(scan imageScan, edits []Edit, dryRun bool, action editAction, ou
 		grouped[edit.File] = append(grouped[edit.File], edit)
 	}
 
+	if !dryRun {
+		unlock, err := lockEditDirectories(fileOrder)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+
 	contents := make(map[string][]byte, len(grouped))
 	for _, file := range fileOrder {
 		scanned, found := scan.Files[file]
 		if !found {
 			return fmt.Errorf("missing scanned contents for %s", file)
 		}
-		if !scanned.Mode.IsRegular() {
+		if !scanned.Info.Mode().IsRegular() {
 			return fmt.Errorf("refuse to edit non-regular file %s", file)
-		}
-		currentInfo, err := os.Lstat(file)
-		if err != nil {
-			return fmt.Errorf("verify %s: %w", file, err)
-		}
-		if currentInfo.Mode() != scanned.Mode {
-			return fmt.Errorf("%s changed after it was scanned", file)
-		}
-		current, err := os.ReadFile(file)
-		if err != nil {
-			return fmt.Errorf("verify %s: %w", file, err)
-		}
-		if !bytes.Equal(current, scanned.Contents) {
-			return fmt.Errorf("%s changed after it was scanned", file)
 		}
 		updated, err := renderEdits(file, scanned.Contents, grouped[file])
 		if err != nil {
@@ -107,6 +104,11 @@ func applyEdits(scan imageScan, edits []Edit, dryRun bool, action editAction, ou
 	}
 
 	if dryRun {
+		for _, file := range fileOrder {
+			if err := verifyScannedFile(file, scan.Files[file]); err != nil {
+				return err
+			}
+		}
 		return outputEdits(output, edits, true, action)
 	}
 
@@ -127,7 +129,7 @@ func applyEdits(scan imageScan, edits []Edit, dryRun bool, action editAction, ou
 			_ = temp.Close()
 			return fmt.Errorf("write temporary file for %s: %w", file, err)
 		}
-		mode := scan.Files[file].Mode
+		mode := scan.Files[file].Info.Mode()
 		permissions := mode.Perm() | mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky)
 		if err := temp.Chmod(permissions); err != nil {
 			_ = temp.Close()
@@ -142,12 +144,88 @@ func applyEdits(scan imageScan, edits []Edit, dryRun bool, action editAction, ou
 		}
 	}
 
+	if err := replaceStagedFiles(pending, scan.Files); err != nil {
+		return err
+	}
+	return outputEdits(output, edits, false, action)
+}
+
+func lockEditDirectories(files []string) (func(), error) {
+	directories := make(map[string]*os.File)
+	unlock := func() {
+		for _, dir := range directories {
+			_ = dir.Close()
+		}
+	}
+	for _, file := range files {
+		path := filepath.Dir(file)
+		if _, locked := directories[path]; locked {
+			continue
+		}
+		dir, err := os.Open(path)
+		if err != nil {
+			unlock()
+			return nil, fmt.Errorf("open directory %s for editing: %w", path, err)
+		}
+		directories[path] = dir
+		// The directory stays in place when an edit replaces the file's inode.
+		if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			unlock()
+			if errors.Is(err, unix.EWOULDBLOCK) {
+				return nil, fmt.Errorf("another process is editing Quadlets in %s", path)
+			}
+			return nil, fmt.Errorf("lock directory %s: %w", path, err)
+		}
+	}
+	return unlock, nil
+}
+
+func replaceStagedFiles(pending []pendingWrite, scanned map[string]scannedFile) error {
+	// Check the whole batch before writing, then check each file again at replacement.
 	for _, write := range pending {
+		if err := verifyScannedFile(write.file, scanned[write.file]); err != nil {
+			return err
+		}
+	}
+	for _, write := range pending {
+		if err := verifyScannedFile(write.file, scanned[write.file]); err != nil {
+			return err
+		}
 		if err := os.Rename(write.tempPath, write.file); err != nil {
 			return fmt.Errorf("replace %s: %w", write.file, err)
 		}
 	}
-	return outputEdits(output, edits, false, action)
+	return nil
+}
+
+func verifyScannedFile(path string, scanned scannedFile) error {
+	// A path that was replaced with a symlink or a pipe must not redirect or block the read.
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("verify %s: %w", path, err)
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("verify %s: %w", path, err)
+	}
+	if !os.SameFile(info, scanned.Info) || info.Mode() != scanned.Info.Mode() {
+		return fmt.Errorf("%s changed after it was scanned", path)
+	}
+	current, err := io.ReadAll(file)
+	if err != nil {
+		return fmt.Errorf("verify %s: %w", path, err)
+	}
+	currentInfo, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("verify %s: %w", path, err)
+	}
+	if !os.SameFile(currentInfo, info) || currentInfo.Mode() != info.Mode() ||
+		!currentInfo.ModTime().Equal(info.ModTime()) || !bytes.Equal(current, scanned.Contents) {
+		return fmt.Errorf("%s changed after it was scanned", path)
+	}
+	return nil
 }
 
 func renderEdits(file string, original []byte, edits []Edit) ([]byte, error) {
