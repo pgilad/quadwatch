@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.12.10-346
+
+- fix: protect Quadlet edits and update project dependencies (4fb68c6)
+- feat: limit Quadlet image updates to the same major (086eb1c)
+
 ## 2026.12.08-341
 
 - chore: update minimum Go to 1.26.11 (aac28d9)
