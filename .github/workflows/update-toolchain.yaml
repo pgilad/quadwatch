@@ -1,0 +1,56 @@
+name: Update Go toolchain and CI tools
+
+on:
+  schedule:
+    - cron: '17 9 * * 1'
+      timezone: Asia/Jerusalem
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-go-toolchain
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Update version pins
+        shell: bash
+        run: |
+          go get toolchain@latest
+
+          golangci_lint=$(go list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2@latest)
+          govulncheck=$(go list -m -f '{{.Version}}' golang.org/x/vuln@latest)
+          actionlint=$(go list -m -f '{{.Version}}' github.com/rhysd/actionlint@latest)
+
+          printf '%s\n' \
+            "GOLANGCI_LINT_VERSION=$golangci_lint" \
+            "GOVULNCHECK_VERSION=$govulncheck" \
+            "ACTIONLINT_VERSION=$actionlint" > .github/ci-tools.env
+
+      - name: Open or update pull request
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          branch: automation/go-toolchain-and-ci-tools
+          delete-branch: true
+          add-paths: |
+            go.mod
+            go.sum
+            .github/ci-tools.env
+          title: 'chore(deps): update Go toolchain and CI tools'
+          commit-message: 'chore(deps): update Go toolchain and CI tools'
+          body: Update the Go toolchain and CI tool pins to their latest releases.
