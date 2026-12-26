@@ -139,7 +139,7 @@ The scanner extracts image references from:
 
 Quadwatch warns and skips a unit if a matching `.conf` drop-in in the scan tree assigns `Image=`. It checks unit, template, instance, dash-prefix, and type drop-ins. For a single-file scan, it checks the directories next to the file. Include all related Quadlet source directories under the scan path when they contain overrides.
 
-`update` and `pin` change only the image value. They preserve comments, spacing, supported transport prefixes, the final newline, and file permissions. Quadwatch locks each affected directory against other Quadwatch writers. It checks the batch before it replaces any files and rechecks each file just before it renames a temporary file over it.
+`update` and `pin` warn and skip symbolic links. With `--break-on-error`, a symbolic link stops the batch before any files change. The commands preserve comments, spacing, supported transport prefixes, the final newline, file ownership, and permission bits. Quadwatch locks each affected directory against other Quadwatch writers. It checks the batch before it replaces any files and rechecks each file just before it renames a temporary file over it.
 
 The parser intentionally mirrors the subset used by Renovate's Quadlet manager:
 

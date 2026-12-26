@@ -13,7 +13,6 @@ func outputImages(images []Image, format string, colors colors) error {
 		return json.NewEncoder(os.Stdout).Encode(images)
 	case "csv":
 		w := csv.NewWriter(os.Stdout)
-		defer w.Flush()
 		if err := w.Write([]string{"quadlet", "image_name", "current_tag"}); err != nil {
 			return err
 		}
@@ -22,6 +21,7 @@ func outputImages(images []Image, format string, colors colors) error {
 				return err
 			}
 		}
+		w.Flush()
 		return w.Error()
 	case "table":
 		rows := make([][]string, 0, len(images))
@@ -51,7 +51,6 @@ func outputUpdates(updates []Update, format string, colors colors, showDigests b
 		return json.NewEncoder(os.Stdout).Encode(updates)
 	case "csv":
 		w := csv.NewWriter(os.Stdout)
-		defer w.Flush()
 		header := []string{"quadlet", "image_name", "current_tag", "newest_tag"}
 		if showDigests {
 			header = append(header, "newest_digest")
@@ -70,6 +69,7 @@ func outputUpdates(updates []Update, format string, colors colors, showDigests b
 				return err
 			}
 		}
+		w.Flush()
 		return w.Error()
 	case "table":
 		if len(updates) == 0 {

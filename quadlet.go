@@ -36,7 +36,7 @@ var (
 )
 
 func scanImages(root string) ([]Image, error) {
-	scan, err := scanImageFiles(root)
+	scan, err := scanImageFiles(root, true)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func reportScanSkips(skips []string, fail bool) error {
 	return nil
 }
 
-func scanImageFiles(root string) (imageScan, error) {
+func scanImageFiles(root string, followUnitSymlinks bool) (imageScan, error) {
 	scan := imageScan{Files: map[string]scannedFile{}}
 	var units []string
 	dropInDirs := make(map[string][]string)
@@ -95,6 +95,20 @@ func scanImageFiles(root string) (imageScan, error) {
 
 	overrides := make(map[string]string)
 	for _, path := range units {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return scan, fmt.Errorf("stat quadlet %s: %w", path, err)
+		}
+		isSymlink := info.Mode()&fs.ModeSymlink != 0
+		switch {
+		case isSymlink && !followUnitSymlinks:
+			scan.Skips = append(scan.Skips, fmt.Sprintf("%s is a symbolic link", path))
+			continue
+		case !info.Mode().IsRegular() && !isSymlink:
+			scan.Skips = append(scan.Skips, fmt.Sprintf("%s is not a regular Quadlet file", path))
+			continue
+		}
+
 		dropIn, err := findImageDropIn(filepath.Base(path), dropInDirs, overrides)
 		if err != nil {
 			return scan, err
@@ -104,14 +118,6 @@ func scanImageFiles(root string) (imageScan, error) {
 			continue
 		}
 
-		info, err := os.Lstat(path)
-		if err != nil {
-			return scan, fmt.Errorf("stat quadlet %s: %w", path, err)
-		}
-		if !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
-			scan.Skips = append(scan.Skips, fmt.Sprintf("%s is not a regular Quadlet file", path))
-			continue
-		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return scan, fmt.Errorf("read quadlet %s: %w", path, err)

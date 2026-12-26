@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -129,7 +130,12 @@ func applyEdits(scan imageScan, edits []Edit, dryRun bool, action editAction, ou
 			_ = temp.Close()
 			return fmt.Errorf("write temporary file for %s: %w", file, err)
 		}
-		mode := scan.Files[file].Info.Mode()
+		original := scan.Files[file].Info
+		if err := preserveFileOwnership(temp, original); err != nil {
+			_ = temp.Close()
+			return fmt.Errorf("preserve ownership of %s: %w", file, err)
+		}
+		mode := original.Mode()
 		permissions := mode.Perm() | mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky)
 		if err := temp.Chmod(permissions); err != nil {
 			_ = temp.Close()
@@ -148,6 +154,25 @@ func applyEdits(scan imageScan, edits []Edit, dryRun bool, action editAction, ou
 		return err
 	}
 	return outputEdits(output, edits, false, action)
+}
+
+func preserveFileOwnership(file *os.File, original os.FileInfo) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	want, got := original.Sys().(*syscall.Stat_t), info.Sys().(*syscall.Stat_t)
+	uid, gid := -1, -1
+	if want.Uid != got.Uid {
+		uid = int(want.Uid)
+	}
+	if want.Gid != got.Gid {
+		gid = int(want.Gid)
+	}
+	if uid == -1 && gid == -1 {
+		return nil
+	}
+	return file.Chown(uid, gid)
 }
 
 func lockEditDirectories(files []string) (func(), error) {
@@ -210,7 +235,7 @@ func verifyScannedFile(path string, scanned scannedFile) error {
 	if err != nil {
 		return fmt.Errorf("verify %s: %w", path, err)
 	}
-	if !os.SameFile(info, scanned.Info) || info.Mode() != scanned.Info.Mode() {
+	if !sameFileMetadata(info, scanned.Info) {
 		return fmt.Errorf("%s changed after it was scanned", path)
 	}
 	current, err := io.ReadAll(file)
@@ -221,11 +246,16 @@ func verifyScannedFile(path string, scanned scannedFile) error {
 	if err != nil {
 		return fmt.Errorf("verify %s: %w", path, err)
 	}
-	if !os.SameFile(currentInfo, info) || currentInfo.Mode() != info.Mode() ||
+	if !sameFileMetadata(currentInfo, info) ||
 		!currentInfo.ModTime().Equal(info.ModTime()) || !bytes.Equal(current, scanned.Contents) {
 		return fmt.Errorf("%s changed after it was scanned", path)
 	}
 	return nil
+}
+
+func sameFileMetadata(a, b os.FileInfo) bool {
+	aStat, bStat := a.Sys().(*syscall.Stat_t), b.Sys().(*syscall.Stat_t)
+	return os.SameFile(a, b) && a.Mode() == b.Mode() && aStat.Uid == bStat.Uid && aStat.Gid == bStat.Gid
 }
 
 func renderEdits(file string, original []byte, edits []Edit) ([]byte, error) {

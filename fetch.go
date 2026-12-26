@@ -30,7 +30,6 @@ func fetchUpdates(ctx context.Context, images []Image, cfg Config, progress bool
 	fetcher := &updateFetcher{
 		config:              cfg,
 		options:             cfg.Fetch,
-		githubReleaseCache:  map[string]githubReleaseResult{},
 		registryTagCache:    map[string]registryTagResult{},
 		registryDigestCache: map[string]registryDigestResult{},
 	}
@@ -100,7 +99,7 @@ type updateFetcher struct {
 	options FetchConfig
 
 	githubReleaseMu    sync.Mutex
-	githubReleaseCache map[string]githubReleaseResult
+	githubReleaseCache map[string]*githubReleaseResult
 
 	registryTagMu    sync.Mutex
 	registryTagCache map[string]registryTagResult
@@ -112,6 +111,7 @@ type updateFetcher struct {
 }
 
 type githubReleaseResult struct {
+	done chan struct{}
 	tags []string
 	err  error
 }
@@ -166,8 +166,6 @@ func (f *updateFetcher) fetchOneGitHubReleaseWithConfig(ctx context.Context, img
 	if skipped {
 		return u
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
 	tags, err := f.githubReleaseTags(ctx, repoConfig.GitHubRelease, opts)
 	if err != nil {
 		u.Error = err.Error()
@@ -232,16 +230,30 @@ func (f *updateFetcher) githubReleaseTags(ctx context.Context, githubRepo string
 	cacheKey := strings.Join(args, "\x00")
 
 	f.githubReleaseMu.Lock()
-	defer f.githubReleaseMu.Unlock()
+	result, found := f.githubReleaseCache[cacheKey]
+	if !found {
+		if f.githubReleaseCache == nil {
+			f.githubReleaseCache = make(map[string]*githubReleaseResult)
+		}
+		result = &githubReleaseResult{done: make(chan struct{})}
+		f.githubReleaseCache[cacheKey] = result
+	}
+	f.githubReleaseMu.Unlock()
 
-	if cached, ok := f.githubReleaseCache[cacheKey]; ok {
-		return cached.tags, cached.err
+	if found {
+		select {
+		case <-result.done:
+			return result.tags, result.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", args...)
-	tags, err := runGitHubReleaseTagCommand(cmd, fmt.Sprintf("gh release %s -R %s", args[1], githubRepo))
-	result := githubReleaseResult{tags: tags, err: err}
-	f.githubReleaseCache[cacheKey] = result
+	result.tags, result.err = runGitHubReleaseTagCommand(cmd, fmt.Sprintf("gh release %s -R %s", args[1], githubRepo))
+	close(result.done)
 	return result.tags, result.err
 }
 

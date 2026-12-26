@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/csv"
 	"flag"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
@@ -154,7 +156,7 @@ func TestScanImagesReturnsParseErrors(t *testing.T) {
 func TestUnsupportedTagShapeIsSkippedWithoutGitHubLookup(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 
-	fetcher := updateFetcher{githubReleaseCache: map[string]githubReleaseResult{}}
+	var fetcher updateFetcher
 	update := fetcher.fetchOneGitHubRelease(t.Context(), Image{
 		File:       "app.container",
 		Image:      "example/app:latest",
@@ -460,7 +462,7 @@ func TestScanImageFilesDetectsDropInOverrides(t *testing.T) {
 			if tt.fileOnly {
 				root = path
 			}
-			scan, err := scanImageFiles(root)
+			scan, err := scanImageFiles(root, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -498,7 +500,7 @@ func TestFetchOneGitHubReleaseUsesLatestReleaseTagCompatibility(t *testing.T) {
 			}
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-			fetcher := &updateFetcher{githubReleaseCache: map[string]githubReleaseResult{}}
+			var fetcher updateFetcher
 			update := fetcher.fetchOneGitHubRelease(t.Context(), Image{
 				File:       "app.container",
 				Image:      "ghcr.io/example/app:" + tt.current,
@@ -525,7 +527,7 @@ func TestFetchOneGitHubReleaseIncludesPrereleasesFromConfig(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	fetcher := &updateFetcher{githubReleaseCache: map[string]githubReleaseResult{}}
+	var fetcher updateFetcher
 	update := fetcher.fetchOneGitHubReleaseWithConfig(t.Context(), Image{
 		File:       "app.container",
 		Image:      "ghcr.io/we-promise/sure:0.7.2-alpha.10",
@@ -574,6 +576,50 @@ esac
 		if update := updates[i]; update.Error != "" || !update.Update || update.NewestTag != want {
 			t.Errorf("update for %s = %#v, want %s", images[i].File, update, want)
 		}
+	}
+}
+
+func TestFetchUpdatesRunsIndependentGitHubLookupsConcurrently(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_GH_DIR", dir)
+	// Each repository lookup waits for the other to start.
+	script := `#!/bin/sh
+case "$4" in
+    owner/one) current=one; other=two ;;
+    owner/two) current=two; other=one ;;
+    *) exit 1 ;;
+esac
+printf '%s\n' "$current" >> "$TEST_GH_DIR/calls"
+: > "$TEST_GH_DIR/$current"
+while [ ! -f "$TEST_GH_DIR/$other" ]; do sleep 0.01; done
+printf '%s\n' v1.1.0
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{GitHubReleases: map[string]string{
+		"ghcr.io/owner/one": "owner/one",
+		"ghcr.io/owner/two": "owner/two",
+	}}
+	images := []Image{
+		{File: "one.container", Repository: "ghcr.io/owner/one", Tag: "1.0.0"},
+		{File: "one-worker.container", Repository: "ghcr.io/owner/one", Tag: "1.0.0"},
+		{File: "two.container", Repository: "ghcr.io/owner/two", Tag: "1.0.0"},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, update := range fetchUpdates(ctx, images, cfg, false, colors{}) {
+		if update.Error != "" || !update.Update || update.NewestTag != "1.1.0" {
+			t.Errorf("update for %s = %#v, want 1.1.0", update.File, update)
+		}
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(calls); got != "one\ntwo\n" && got != "two\none\n" {
+		t.Errorf("gh calls = %q, want one call per repository", got)
 	}
 }
 
@@ -753,6 +799,24 @@ func TestUpdateErrorCount(t *testing.T) {
 	got := updateErrorCount([]Update{{Error: "one"}, {SkipReason: "skip"}, {Error: "two"}})
 	if got != 2 {
 		t.Fatalf("updateErrorCount() = %d, want 2", got)
+	}
+}
+
+func TestCSVOutputReportsFlushErrors(t *testing.T) {
+	readOnly, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = readOnly.Close() }()
+	stdout := os.Stdout
+	os.Stdout = readOnly
+	defer func() { os.Stdout = stdout }()
+
+	if err := outputImages(nil, "csv", colors{}); err == nil {
+		t.Error("outputImages() succeeded with read-only stdout")
+	}
+	if err := outputUpdates(nil, "csv", colors{}, false); err == nil {
+		t.Error("outputUpdates() succeeded with read-only stdout")
 	}
 }
 

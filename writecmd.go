@@ -91,7 +91,7 @@ func runPin(args []string) error {
 }
 
 func scanImagesForWriting(path string, checkDigestPinned, breakOnError bool) (imageScan, error) {
-	scan, err := scanImageFiles(path)
+	scan, err := scanImageFiles(path, false)
 	if err != nil {
 		return scan, err
 	}

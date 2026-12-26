@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -186,7 +187,7 @@ func TestApplyEditsPreservesContentAndPermissions(t *testing.T) {
 	if err := os.WriteFile(path, original, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	scan, err := scanImageFiles(dir)
+	scan, err := scanImageFiles(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,6 +229,54 @@ func TestApplyEditsPreservesContentAndPermissions(t *testing.T) {
 	}
 }
 
+func TestApplyEditsPreservesFileOwnership(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "app.container")
+	if err := os.WriteFile(path, []byte("[Container]\nImage=example/app:1.2.0\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	before, err := scanImageFiles(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := before.Files[path].Info.Sys().(*syscall.Stat_t)
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := false
+	for _, gid := range groups {
+		if gid != int(original.Gid) && os.Chown(path, -1, gid) == nil {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		t.Skip("requires permission to assign a different file group")
+	}
+	if err := verifyScannedFile(path, before.Files[path]); err == nil {
+		t.Error("verifyScannedFile() accepted a group change after scanning")
+	}
+	scan, err := scanImageFiles(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := imageEdit(scan.Images[0], "example/app:1.3.0")
+	if err := applyEdits(scan, []Edit{edit}, false, editActionUpdate, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := info.Sys().(*syscall.Stat_t)
+	want := scan.Files[path].Info.Sys().(*syscall.Stat_t)
+	if got.Uid != want.Uid || got.Gid != want.Gid {
+		t.Errorf("updated uid:gid = %d:%d, want %d:%d", got.Uid, got.Gid, want.Uid, want.Gid)
+	}
+}
+
 func TestApplyEditsRejectsFileChangedAfterScan(t *testing.T) {
 	t.Parallel()
 
@@ -236,7 +285,7 @@ func TestApplyEditsRejectsFileChangedAfterScan(t *testing.T) {
 	if err := os.WriteFile(path, []byte("[Container]\nImage=example/app:1.2.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	scan, err := scanImageFiles(dir)
+	scan, err := scanImageFiles(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +316,7 @@ func TestReplaceStagedFilesRejectsEditDuringStaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	scan, err := scanImageFiles(dir)
+	scan, err := scanImageFiles(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +350,7 @@ func TestApplyEditsRefusesDirectoryLockedByAnotherWriter(t *testing.T) {
 	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	scan, err := scanImageFiles(dir)
+	scan, err := scanImageFiles(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}

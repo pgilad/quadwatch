@@ -366,6 +366,9 @@ func TestWriteCommandsRejectUnsafeImageSources(t *testing.T) {
 			shortUnit := filepath.Join(dir, "short.container")
 			overriddenUnit := filepath.Join(dir, "override.container")
 			safeUnit := filepath.Join(dir, "safe.container")
+			linkedUnit := filepath.Join(dir, "linked.container")
+			brokenUnit := filepath.Join(dir, "broken.container")
+			linkTarget := filepath.Join(t.TempDir(), "target.container")
 			dropIn := filepath.Join(dir, "override.container.d", "10-image.conf")
 			if err := os.Mkdir(filepath.Dir(dropIn), 0o755); err != nil {
 				t.Fatal(err)
@@ -373,16 +376,27 @@ func TestWriteCommandsRejectUnsafeImageSources(t *testing.T) {
 			shortImage := "[Container]\nImage=docker://example/short:1.2.0\n"
 			qualifiedImage := fmt.Sprintf("[Container]\nImage=%s:1.2.0\n", repo)
 			override := fmt.Sprintf("[Container]\nImage=%s:1.3.0\n", repo)
-			for path, data := range map[string]string{shortUnit: shortImage, overriddenUnit: qualifiedImage, safeUnit: qualifiedImage, dropIn: override} {
+			for path, data := range map[string]string{shortUnit: shortImage, overriddenUnit: qualifiedImage, safeUnit: qualifiedImage, linkTarget: qualifiedImage, dropIn: override} {
 				if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if err := os.Symlink(linkTarget, linkedUnit); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("missing.container", brokenUnit); err != nil {
+				t.Fatal(err)
 			}
 
 			args := append([]string{"--break-on-error"}, command.args...)
 			err := command.run(append(args, dir))
 			if err == nil || !strings.Contains(err.Error(), "short image name") || !strings.Contains(err.Error(), "Image= override") {
 				t.Fatalf("strict write command error = %v", err)
+			}
+			for _, path := range []string{linkedUnit, brokenUnit} {
+				if !strings.Contains(err.Error(), path+" is a symbolic link") {
+					t.Errorf("missing symbolic link error for %s in %v", path, err)
+				}
 			}
 			assertFileContents(t, safeUnit, qualifiedImage)
 
@@ -391,7 +405,7 @@ func TestWriteCommandsRejectUnsafeImageSources(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
-			for _, path := range []string{shortUnit, overriddenUnit, dropIn} {
+			for _, path := range []string{shortUnit, overriddenUnit, dropIn, linkedUnit, brokenUnit} {
 				if !strings.Contains(stderr, path) {
 					t.Fatalf("missing warning for %s in %q", path, stderr)
 				}
@@ -399,6 +413,10 @@ func TestWriteCommandsRejectUnsafeImageSources(t *testing.T) {
 			assertFileContents(t, shortUnit, shortImage)
 			assertFileContents(t, overriddenUnit, qualifiedImage)
 			assertFileContents(t, dropIn, override)
+			assertFileContents(t, linkTarget, qualifiedImage)
+			if got, err := os.Readlink(linkedUnit); err != nil || got != linkTarget {
+				t.Errorf("readlink %s = %q, %v, want %q", linkedUnit, got, err, linkTarget)
+			}
 			reference := repo + ":1.3.0"
 			if command.name != "update" {
 				selected := newer
