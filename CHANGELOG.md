@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.12.31-367
+
+- fix: skip Quadlet symbolic links and preserve file ownership (e982ee2)
+- docs: update Quadwatch installation and usage examples (606072f)
+
 ## 2026.12.18-354
 
 - ci: update the Go toolchain and CI tools weekly (9789e25)
