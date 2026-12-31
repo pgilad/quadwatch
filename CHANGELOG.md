@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.18-354
+
+- ci: update the Go toolchain and CI tools weekly (9789e25)
+
 ## 2026.12.10-346
 
 - fix: protect Quadlet edits and update project dependencies (4fb68c6)
