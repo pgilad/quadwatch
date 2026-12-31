@@ -33,34 +33,40 @@ Small Go CLI for finding container images in Quadlet files and checking registry
 curl -fsSL https://github.com/pgilad/quadwatch/releases/latest/download/install.sh | sh
 ```
 
-Or build from source:
+Or build and install from the source checkout.
 
-```bash
-go build -o quadwatch .
+```fish
+mise run install
+```
+
+Both methods install to `~/.local/bin` by default. If that directory is missing from your `PATH`, add it in fish.
+
+```fish
+fish_add_path ~/.local/bin
 ```
 
 ### 2. List images
 
 ```bash
-./quadwatch images --format table /path/to/quadlets
+quadwatch images --format table /path/to/quadlets
 ```
 
 ### 3. Fetch available updates
 
 ```bash
-./quadwatch fetch --format csv /path/to/quadlets
+quadwatch fetch --format csv /path/to/quadlets
 ```
 
 ### 4. Show all images and lookup progress
 
 ```bash
-./quadwatch fetch --all --progress --format table /path/to/quadlets
+quadwatch fetch --all --progress --format table /path/to/quadlets
 ```
 
 To check digest-pinned images and report the top-level digest for each newer tag:
 
 ```bash
-./quadwatch fetch --check-digest-pinned --resolve-digests --format table /path/to/quadlets
+quadwatch fetch --check-digest-pinned --resolve-digests --format table /path/to/quadlets
 ```
 
 ### 5. Update or pin Quadlet images
@@ -68,13 +74,13 @@ To check digest-pinned images and report the top-level digest for each newer tag
 Replace current tags with the newest compatible tags:
 
 ```bash
-./quadwatch update /path/to/quadlets
+quadwatch update /path/to/quadlets
 ```
 
 Update tags and pin the updated images to their top-level digests:
 
 ```bash
-./quadwatch update --pin /path/to/quadlets
+quadwatch update --pin /path/to/quadlets
 ```
 
 To make all `update` commands pin updated images, add this top-level setting to `quadwatch.yaml`:
@@ -86,7 +92,7 @@ always_pin: true
 Pin each unpinned image at its current tag:
 
 ```bash
-./quadwatch pin /path/to/quadlets
+quadwatch pin /path/to/quadlets
 ```
 
 Add `--dry-run` to either write command to show all planned edits without changing files.
